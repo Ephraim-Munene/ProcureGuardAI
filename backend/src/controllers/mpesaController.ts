@@ -1,5 +1,6 @@
 import { Request, Response } from "express";
-import prisma from "../config/db";
+import crypto from "crypto";
+import prisma, { getPrisma } from "../config/db";
 import { sendStkPush, formatPhoneNumber } from "../services/mpesaService";
 import { AuthenticatedRequest, PLAN_LIMITS } from "../middlewares/authMiddleware";
 
@@ -29,14 +30,59 @@ export const initiatePayment = async (req: AuthenticatedRequest, res: Response) 
     return res.json(result);
   } catch (error: any) {
     console.error("STK Push error:", error);
-    return res.status(500).json({ error: "Failed to initiate M-Pesa payment", details: error.message });
+    return res.status(502).json({ error: "We couldn't start the M-Pesa payment. Please try again." });
   }
 };
 
-// Daraja Webhook Callback
+/**
+ * Marks a PENDING transaction as paid and upgrades the user, exactly once.
+ * Returns false if the transaction was already processed.
+ */
+const completePayment = async (
+  checkoutRequestId: string,
+  receiptNumber: string,
+  resultDesc: string
+): Promise<boolean> => {
+  return getPrisma().$transaction(async (tx) => {
+    const claimed = await tx.mpesaTransaction.updateMany({
+      where: { checkoutRequestId, status: "PENDING" },
+      data: { status: "SUCCESS", mpesaReceiptNumber: receiptNumber, resultDesc },
+    });
+    if (claimed.count === 0) return false;
+
+    const transaction = await tx.mpesaTransaction.findUniqueOrThrow({ where: { checkoutRequestId } });
+    await tx.user.update({
+      where: { id: transaction.userId },
+      data: { subscriptionPlan: transaction.plan, subscriptionStatus: "ACTIVE" },
+    });
+    return true;
+  });
+};
+
+/** Constant-time check of the secret embedded in the callback URL path. */
+const isAuthorizedCallback = (token: string | undefined): boolean => {
+  const secret = process.env.MPESA_CALLBACK_SECRET;
+  if (!secret) {
+    // Without a configured secret the endpoint is forgeable: allow it only outside production.
+    if (process.env.NODE_ENV === "production") {
+      console.error("[M-Pesa] MPESA_CALLBACK_SECRET is not set; rejecting callback in production.");
+      return false;
+    }
+    return true;
+  }
+  if (!token) return false;
+  const a = Buffer.from(token);
+  const b = Buffer.from(secret);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+};
+
+// Daraja Webhook Callback (posted by Safaricom to MPESA_CALLBACK_URL/<secret>)
 export const handleMpesaCallback = async (req: Request, res: Response) => {
   try {
-    console.log("📥 M-Pesa Callback Received:", JSON.stringify(req.body, null, 2));
+    if (!isAuthorizedCallback(req.params.token)) {
+      console.warn("[M-Pesa] Rejected callback with missing/invalid token from", req.ip);
+      return res.status(403).json({ ResultCode: 1, ResultDesc: "Forbidden" });
+    }
 
     const stkCallback = req.body?.Body?.stkCallback;
     if (!stkCallback) {
@@ -46,6 +92,7 @@ export const handleMpesaCallback = async (req: Request, res: Response) => {
     const checkoutRequestId = stkCallback.CheckoutRequestID;
     const resultCode = stkCallback.ResultCode;
     const resultDesc = stkCallback.ResultDesc;
+    console.log(`[M-Pesa] Callback for ${checkoutRequestId}: ResultCode=${resultCode}`);
 
     const transaction = await prisma.mpesaTransaction.findUnique({
       where: { checkoutRequestId },
@@ -56,39 +103,37 @@ export const handleMpesaCallback = async (req: Request, res: Response) => {
       return res.json({ ResultCode: 0, ResultDesc: "Accepted" });
     }
 
+    if (transaction.status !== "PENDING") {
+      // Duplicate delivery: already processed.
+      return res.json({ ResultCode: 0, ResultDesc: "Accepted" });
+    }
+
     if (resultCode === 0) {
-      // Payment Successful!
-      let receiptNumber = "";
-      const metaItems = stkCallback.CallbackMetadata?.Item || [];
-      for (const item of metaItems) {
-        if (item.Name === "MpesaReceiptNumber") {
-          receiptNumber = item.Value;
-        }
+      const metaItems: Array<{ Name: string; Value?: unknown }> = stkCallback.CallbackMetadata?.Item || [];
+      const meta = (name: string) => metaItems.find((i) => i.Name === name)?.Value;
+
+      const paidAmount = Number(meta("Amount"));
+      const receiptNumber = String(meta("MpesaReceiptNumber") || "");
+
+      if (!Number.isFinite(paidAmount) || paidAmount < transaction.amount || !receiptNumber) {
+        console.error(
+          `[M-Pesa] Callback for ${checkoutRequestId} failed validation (amount=${paidAmount}, expected=${transaction.amount}, receipt=${receiptNumber || "none"})`
+        );
+        await prisma.mpesaTransaction.updateMany({
+          where: { checkoutRequestId, status: "PENDING" },
+          data: { status: "FAILED", resultDesc: "Callback failed amount/receipt validation" },
+        });
+        return res.json({ ResultCode: 0, ResultDesc: "Accepted" });
       }
 
-      await prisma.$transaction([
-        prisma.mpesaTransaction.update({
-          where: { checkoutRequestId },
-          data: {
-            status: "SUCCESS",
-            mpesaReceiptNumber: receiptNumber || `MPESA_${Date.now()}`,
-            resultDesc: resultDesc || "Success",
-          },
-        }),
-        prisma.user.update({
-          where: { id: transaction.userId },
-          data: {
-            subscriptionPlan: transaction.plan,
-            subscriptionStatus: "ACTIVE",
-          },
-        }),
-      ]);
-
-      console.log(`✅ Subscription upgraded to ${transaction.plan} for user ${transaction.userId}`);
+      const upgraded = await completePayment(checkoutRequestId, receiptNumber, resultDesc || "Success");
+      if (upgraded) {
+        console.log(`✅ Subscription upgraded to ${transaction.plan} for user ${transaction.userId}`);
+      }
     } else {
       // Payment Failed / Cancelled
-      await prisma.mpesaTransaction.update({
-        where: { checkoutRequestId },
+      await prisma.mpesaTransaction.updateMany({
+        where: { checkoutRequestId, status: "PENDING" },
         data: {
           status: "FAILED",
           resultDesc: resultDesc || "Payment failed or cancelled by user",
@@ -172,24 +217,21 @@ export const simulateSuccessfulPayment = async (req: AuthenticatedRequest, res: 
     }
 
     const receiptNumber = `NLJ${Math.floor(10000000 + Math.random() * 90000000)}`;
+    await completePayment(checkoutRequestId, receiptNumber, "Simulated successful M-Pesa Sandbox Payment");
 
-    const [updatedTx, updatedUser] = await prisma.$transaction([
-      prisma.mpesaTransaction.update({
-        where: { checkoutRequestId },
-        data: {
-          status: "SUCCESS",
-          mpesaReceiptNumber: receiptNumber,
-          resultDesc: "Simulated successful M-Pesa Sandbox Payment",
-        },
-      }),
-      prisma.user.update({
-        where: { id: transaction.userId },
-        data: {
-          subscriptionPlan: transaction.plan,
-          subscriptionStatus: "ACTIVE",
-        },
-      }),
-    ]);
+    const updatedUser = await prisma.user.findUniqueOrThrow({
+      where: { id: transaction.userId },
+      select: {
+        id: true,
+        email: true,
+        name: true,
+        role: true,
+        subscriptionPlan: true,
+        subscriptionStatus: true,
+        dailyScanCount: true,
+        lastScanDate: true,
+      },
+    });
 
     return res.json({
       message: `Simulated M-Pesa payment success for plan ${transaction.plan}`,
@@ -201,6 +243,7 @@ export const simulateSuccessfulPayment = async (req: AuthenticatedRequest, res: 
       },
     });
   } catch (error: any) {
-    return res.status(500).json({ error: "Simulation failed", details: error.message });
+    console.error("Simulation error:", error);
+    return res.status(500).json({ error: "Simulation failed" });
   }
 };

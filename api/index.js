@@ -44,6 +44,6 @@ module.exports = (req, res) => {
     console.error("[SERVERLESS] Handler error:", error);
     res.statusCode = 500;
     res.setHeader("Content-Type", "application/json");
-    res.end(JSON.stringify({ error: "Internal server error", details: error.message }));
+    res.end(JSON.stringify({ error: "Internal server error" }));
   }
 };

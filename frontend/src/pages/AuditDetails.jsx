@@ -21,6 +21,8 @@ export default function AuditDetails() {
   const [invoice, setInvoice] = useState(null);
   const [loading, setLoading] = useState(true);
   const [acting, setActing] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [actionError, setActionError] = useState('');
 
   useEffect(() => {
     loadInvoice();
@@ -29,57 +31,20 @@ export default function AuditDetails() {
   const loadInvoice = async () => {
     try {
       setLoading(true);
+      setLoadError('');
       const data = await fetchInvoiceById(id);
       setInvoice(data);
     } catch (err) {
-      console.error('Failed to load invoice details, showing sample data:', err);
-
-      const numericHash = id ? id.split('').reduce((acc, char) => acc + char.charCodeAt(0), 0) : 1234;
-      const seed = numericHash % 3;
-
-      const vendors = [
-        'Apex Global Procurement Ltd',
-        'Savannah Horizon Supplies & Tech',
-        'Rift Valley Enterprises & Logistics',
-        'Nairobi Prime Office Solutions',
-        'Lake Basin Commercial Agencies',
-      ];
-      const vendorName = vendors[seed % vendors.length];
-      const invoiceNumber = `GOV-KE-2026-${3000 + (numericHash % 6999)}`;
-
-      let items = [
-        { description: 'Bic Ballpoint Pens (Pack of 50)', quantity: 25, invoicedUnitPriceKes: 2500, marketUnitPriceKes: 1250, inflationPercentage: 100, isFlagged: true, flagReason: 'Price exceeds PPRA benchmark by 100%', riskLevel: 'CRITICAL' },
-        { description: 'A4 Printing Paper Reams (500 sheets)', quantity: 50, invoicedUnitPriceKes: 1800, marketUnitPriceKes: 850, inflationPercentage: 111.7, isFlagged: true, flagReason: 'Invoiced at double standard benchmark', riskLevel: 'HIGH' },
-        { description: 'Standard Ergonomic Mesh Office Chair', quantity: 15, invoicedUnitPriceKes: 48000, marketUnitPriceKes: 18000, inflationPercentage: 166.7, isFlagged: true, flagReason: 'Billed at executive luxury price point exceeding benchmark', riskLevel: 'CRITICAL' },
-        { description: 'Commercial Bottled Drinking Water 500ml (Carton)', quantity: 40, invoicedUnitPriceKes: 600, marketUnitPriceKes: 600, inflationPercentage: 0.0, isFlagged: false, flagReason: null, riskLevel: 'LOW' },
-        { description: 'Dell Core i5 16GB RAM Laptop', quantity: 6, invoicedUnitPriceKes: 92000, marketUnitPriceKes: 78000, inflationPercentage: 17.9, isFlagged: false, flagReason: 'Within acceptable market tolerance', riskLevel: 'LOW' },
-      ];
-
-      if (seed === 1) {
-        items = [
-          { description: 'HP LaserJet Pro Printer', quantity: 4, invoicedUnitPriceKes: 75000, marketUnitPriceKes: 48000, inflationPercentage: 56.2, isFlagged: true, flagReason: 'Markup exceeds PPRA hardware limit by 56%', riskLevel: 'HIGH' },
-          { description: 'Cat6 Network Patch Cables (5m)', quantity: 30, invoicedUnitPriceKes: 950, marketUnitPriceKes: 600, inflationPercentage: 58.3, isFlagged: true, flagReason: 'Price inflated above Nairobi wholesale rate', riskLevel: 'MEDIUM' },
-          { description: '24-inch LED Desktop Monitor', quantity: 12, invoicedUnitPriceKes: 35000, marketUnitPriceKes: 24000, inflationPercentage: 45.8, isFlagged: true, flagReason: 'Exceeds benchmark ceiling', riskLevel: 'HIGH' },
-          { description: 'Wireless Optical Mouse & Keyboard Set', quantity: 15, invoicedUnitPriceKes: 4800, marketUnitPriceKes: 2500, inflationPercentage: 92.0, isFlagged: true, flagReason: 'Severe accessory markup', riskLevel: 'CRITICAL' },
-        ];
-      }
-
-      const totalAmountKes = items.reduce((sum, item) => sum + item.invoicedUnitPriceKes * item.quantity, 0);
-      const overallRiskScore = seed === 0 ? 84.5 : seed === 1 ? 72.0 : 45.0;
-      const riskLevel = overallRiskScore > 75 ? 'CRITICAL' : overallRiskScore > 50 ? 'HIGH' : 'MEDIUM';
-
-      setInvoice({
-        id,
-        invoiceNumber,
-        vendorName,
-        totalAmountKes,
-        overallRiskScore,
-        riskLevel,
-        status: 'FLAGGED',
-        summaryNotes: `We checked ${items.length} line items from invoice ${invoiceNumber} and found several prices above typical market rates in the hardware and supplies categories.`,
-        createdAt: new Date().toISOString(),
-        items,
-      });
+      // Never substitute sample data: this page is used as audit evidence.
+      console.error('Failed to load invoice details:', err);
+      setInvoice(null);
+      setLoadError(
+        err.response?.status === 404
+          ? 'Invoice not found.'
+          : err.response?.data?.message ||
+              err.response?.data?.error ||
+              "We couldn't load this invoice report. Please try again."
+      );
     } finally {
       setLoading(false);
     }
@@ -88,15 +53,19 @@ export default function AuditDetails() {
   const handleStatusChange = async (newStatus) => {
     try {
       setActing(true);
+      setActionError('');
       const res = await updateInvoiceStatus(id, newStatus);
       if (res && res.invoice) {
         setInvoice(res.invoice);
       }
     } catch (err) {
+      // Don't pretend the change was saved.
       console.error('Failed to update status:', err);
-      if (invoice) {
-        setInvoice({ ...invoice, status: newStatus });
-      }
+      setActionError(
+        err.response?.data?.message ||
+          err.response?.data?.error ||
+          'Status was not updated. Please try again.'
+      );
     } finally {
       setActing(false);
     }
@@ -113,8 +82,17 @@ export default function AuditDetails() {
 
   if (!invoice) {
     return (
-      <div className="flex-1 flex items-center justify-center text-on-surface-variant font-data-mono text-data-mono">
-        Invoice not found.
+      <div className="flex-1 flex flex-col items-center justify-center gap-3 text-on-surface-variant font-data-mono text-data-mono">
+        <p>{loadError || 'Invoice not found.'}</p>
+        {loadError && loadError !== 'Invoice not found.' && (
+          <button
+            onClick={loadInvoice}
+            className="px-3 py-1 border border-outline-variant hover:bg-surface-container-high transition-colors flex items-center gap-2 cursor-pointer"
+          >
+            <RefreshCw className="text-[16px]" />
+            Retry
+          </button>
+        )}
       </div>
     );
   }
@@ -187,6 +165,11 @@ export default function AuditDetails() {
           </div>
         </div>
         <div className="flex items-center gap-3 flex-wrap">
+          {actionError && (
+            <span role="alert" className="text-error font-data-mono text-data-mono text-sm">
+              {actionError}
+            </span>
+          )}
           <button
             onClick={() => window.print()}
             className="px-4 py-2 border border-outline-variant bg-transparent text-on-surface font-data-mono text-data-mono hover:bg-surface-container-high transition-colors duration-200 flex items-center gap-2 rounded-DEFAULT cursor-pointer"

@@ -41,12 +41,9 @@ export const auditInvoice = async (file) => {
   const formData = new FormData();
   formData.append('invoice', file);
 
-  const token = localStorage.getItem('procureguard_token');
-  const response = await axios.post(`${API_BASE_URL}/audit`, formData, {
-    headers: {
-      'Content-Type': 'multipart/form-data',
-      Authorization: `Bearer ${token || ''}`,
-    },
+  // Go through apiClient so the auth header and 401 handling apply here too.
+  const response = await apiClient.post('/audit', formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
   });
 
   return response.data;

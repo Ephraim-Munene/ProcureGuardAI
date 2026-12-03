@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Search, SlidersHorizontal } from 'lucide-react';
 import SeverityBadge from './SeverityBadge';
-import { deriveDepartment, severityOf, flagLabel, formatKesCompact } from '../utils/format';
+import { severityOf, flagLabel, formatKesCompact } from '../utils/format';
 
 const SEVERITY_OPTIONS = [
   { value: 'ALL', label: 'All Severities' },
@@ -81,7 +81,6 @@ export default function InvoiceTable({ invoices, loading, onNavigate }) {
                 <th className="p-2 pl-4 w-8">Status</th>
                 <th className="p-2">Invoice #</th>
                 <th className="p-2">Vendor</th>
-                <th className="p-2">Dept</th>
                 <th className="p-2 text-right">Amount</th>
                 <th className="p-2">Flag</th>
                 <th className="p-2 pr-4">Severity</th>
@@ -101,7 +100,6 @@ export default function InvoiceTable({ invoices, loading, onNavigate }) {
                   <td className="p-2 text-on-surface-variant group-hover:text-on-surface transition-colors truncate max-w-[140px]">
                     {inv.vendorName}
                   </td>
-                  <td className="p-2 text-on-surface-variant">{deriveDepartment(inv.vendorName)}</td>
                   <td className="p-2 text-right text-on-surface">{formatKesCompact(inv.totalAmountKes)}</td>
                   <td className={`p-2 text-[11px] ${severityOf(inv.riskLevel) === 'CRITICAL' ? 'text-error' : 'text-on-surface-variant'}`}>
                     {flagLabel(inv)}

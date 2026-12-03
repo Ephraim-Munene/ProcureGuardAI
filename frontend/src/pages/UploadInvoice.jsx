@@ -61,6 +61,7 @@ export default function UploadInvoice() {
     } catch (err) {
       console.error('Invoice upload failed:', err);
       const msg =
+        err.response?.data?.message ||
         err.response?.data?.error ||
         'Something went wrong while scanning your invoice. Please try again.';
       setUploadError(msg);

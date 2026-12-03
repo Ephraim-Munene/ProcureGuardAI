@@ -25,14 +25,20 @@ async function main() {
     });
   }
 
-  // Create manually-defined SUPERADMIN account
-  const superadminEmail = "superadmin@procureguard.go.ke";
+  // Create the SUPERADMIN account. Signup never grants admin rights, so this is
+  // the only way to bootstrap one. The password must come from the environment.
+  const superadminEmail = process.env.SEED_SUPERADMIN_EMAIL || "superadmin@procureguard.go.ke";
+  const superadminPassword = process.env.SEED_SUPERADMIN_PASSWORD;
   const existingSuperAdmin = await prisma.user.findUnique({
     where: { email: superadminEmail },
   });
 
-  if (!existingSuperAdmin) {
-    const hashedPassword = await bcrypt.hash("ChangeMe@2026#", 10);
+  if (!existingSuperAdmin && (!superadminPassword || superadminPassword.length < 12)) {
+    console.warn(
+      "Skipping SUPERADMIN creation: set SEED_SUPERADMIN_PASSWORD (min 12 chars) to create one."
+    );
+  } else if (!existingSuperAdmin && superadminPassword) {
+    const hashedPassword = await bcrypt.hash(superadminPassword, 10);
     await prisma.user.create({
       data: {
         email: superadminEmail,

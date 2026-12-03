@@ -7,7 +7,7 @@ import invoiceRoutes from "./routes/invoiceRoutes";
 import authRoutes from "./routes/authRoutes";
 import mpesaRoutes from "./routes/mpesaRoutes";
 import contactRoutes from "./routes/contactRoutes";
-import { authenticateUser, enforceDailyScanQuota } from "./middlewares/authMiddleware";
+import { authenticateUser } from "./middlewares/authMiddleware";
 import { generalLimiter } from "./middlewares/rateLimiters";
 
 // Load .env regardless of the working directory the server is started from
@@ -44,9 +44,10 @@ export const createApp = (): Express => {
     res.json({ status: "ok", service: "ProcureGuard AI API", timestamp: new Date() });
   });
 
-  // Protected invoice routes (Authentication + Daily quota enforcement)
+  // Protected invoice routes (Authentication). The daily scan quota is applied
+  // only to the upload route inside invoiceRoutes, so reads keep working.
   const protectedInvoiceRoutes = express.Router();
-  protectedInvoiceRoutes.use(authenticateUser, enforceDailyScanQuota);
+  protectedInvoiceRoutes.use(authenticateUser);
   protectedInvoiceRoutes.use("/", invoiceRoutes);
   app.use("/api", protectedInvoiceRoutes);
 

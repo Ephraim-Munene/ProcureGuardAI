@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { FolderLock, Download, RefreshCw, CheckCircle2, Gavel } from 'lucide-react';
 import { fetchInvoices } from '../api/client';
 import SeverityBadge from '../components/SeverityBadge';
-import { formatKes, deriveDepartment } from '../utils/format';
+import { formatKes } from '../utils/format';
 
 export default function LegalArchive() {
   const navigate = useNavigate();
@@ -79,7 +79,6 @@ export default function LegalArchive() {
                 <th className="p-2 pl-4">Docket</th>
                 <th className="p-2">Invoice #</th>
                 <th className="p-2">Vendor</th>
-                <th className="p-2">Dept</th>
                 <th className="p-2 text-right">Amount</th>
                 <th className="p-2">Severity</th>
                 <th className="p-2 pr-4">Export</th>
@@ -106,7 +105,6 @@ export default function LegalArchive() {
                     </button>
                   </td>
                   <td className="p-2 text-on-surface-variant truncate max-w-[180px]">{inv.vendorName}</td>
-                  <td className="p-2 text-on-surface-variant">{deriveDepartment(inv.vendorName)}</td>
                   <td className="p-2 text-right text-on-surface">{formatKes(inv.totalAmountKes)}</td>
                   <td className="p-2">
                     <SeverityBadge level={inv.riskLevel} />

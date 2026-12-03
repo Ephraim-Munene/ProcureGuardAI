@@ -11,7 +11,7 @@ const JWT_SECRET = process.env.JWT_SECRET;
 
 export const register = async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const { name, email, password, plan } = req.body;
+    const { name, email, password } = req.body;
 
     if (!email || !password || !name) {
       return res.status(400).json({ message: "Please fill in your name, email, and password." });
@@ -26,11 +26,8 @@ export const register = async (req: AuthenticatedRequest, res: Response) => {
     }
 
     const hashedPassword = await bcrypt.hash(password, 10);
-    const selectedPlan = (plan && ["FREE", "PRO", "ENTERPRISE"].includes(plan.toUpperCase())) ? plan.toUpperCase() : "FREE";
-    
-    // Check if this is the very first user, if so make them SUPERADMIN
-    const userCount = await prisma.user.count();
-    const role = userCount === 0 ? "SUPERADMIN" : "AUDITOR";
+    // Every account starts on FREE as an AUDITOR. Paid plans are activated only
+    // by a verified M-Pesa payment; admins are created via the seed script.
 
     const todayStr = new Date().toISOString().split("T")[0];
 
@@ -39,8 +36,8 @@ export const register = async (req: AuthenticatedRequest, res: Response) => {
         name,
         email: email.toLowerCase().trim(),
         passwordHash: hashedPassword,
-        role,
-        subscriptionPlan: selectedPlan,
+        role: "AUDITOR",
+        subscriptionPlan: "FREE",
         subscriptionStatus: "ACTIVE",
         dailyScanCount: 0,
         lastScanDate: todayStr,

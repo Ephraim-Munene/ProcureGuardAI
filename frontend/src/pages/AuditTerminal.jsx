@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Terminal, CheckCircle2, Gavel, Search, RefreshCw } from 'lucide-react';
 import { fetchInvoices, updateInvoiceStatus } from '../api/client';
 import SeverityBadge from '../components/SeverityBadge';
-import { formatKesCompact, deriveDepartment } from '../utils/format';
+import { formatKesCompact } from '../utils/format';
 
 const STATUS_OPTIONS = [
   { value: 'ALL', label: 'All Statuses' },
@@ -124,7 +124,6 @@ export default function AuditTerminal() {
                 <th className="p-2 pl-4">Status</th>
                 <th className="p-2">Invoice #</th>
                 <th className="p-2">Vendor</th>
-                <th className="p-2">Dept</th>
                 <th className="p-2 text-right">Amount</th>
                 <th className="p-2 text-right">Risk</th>
                 <th className="p-2">Severity</th>
@@ -158,7 +157,6 @@ export default function AuditTerminal() {
                       </button>
                     </td>
                     <td className="p-2 text-on-surface-variant truncate max-w-[160px]">{inv.vendorName}</td>
-                    <td className="p-2 text-on-surface-variant">{deriveDepartment(inv.vendorName)}</td>
                     <td className="p-2 text-right text-on-surface">{formatKesCompact(inv.totalAmountKes)}</td>
                     <td className={`p-2 text-right ${(inv.overallRiskScore || 0) > 80 ? 'text-error' : 'text-on-surface'}`}>
                       {(inv.overallRiskScore || 0).toFixed(1)}

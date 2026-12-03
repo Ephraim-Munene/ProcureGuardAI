@@ -13,7 +13,7 @@ import {
   getSettings,
   updateSettings
 } from "../controllers/invoiceController";
-import { requireAdmin } from "../middlewares/authMiddleware";
+import { requireAdmin, enforceDailyScanQuota } from "../middlewares/authMiddleware";
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
 const ALLOWED_MIME_TYPES = new Set([
@@ -143,7 +143,8 @@ const parseInvoiceUpload = (req: Request, res: Response, next: NextFunction): vo
 
 const router = Router();
 
-router.post("/audit", parseInvoiceUpload, uploadAndAuditInvoice);
+// Parse/validate the file first so rejected uploads (413/415) don't use a scan.
+router.post("/audit", parseInvoiceUpload, enforceDailyScanQuota, uploadAndAuditInvoice);
 router.get("/invoices", getInvoices);
 router.get("/invoices/:id", getInvoiceById);
 router.patch("/invoices/:id/status", updateInvoiceStatus);

@@ -36,43 +36,59 @@ async function getFormattedBenchmarkIndex(): Promise<string> {
   }
 }
 
+// Model and time budgets are configurable. Vercel kills the function at 30s
+// (vercel.json maxDuration), so both providers together must fit inside it.
+const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.6-flash";
+const OPENAI_MODEL = process.env.OPENAI_MODEL || "gpt-4o-mini";
+const GEMINI_TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS) || 16000;
+const OPENAI_TIMEOUT_MS = Number(process.env.OPENAI_TIMEOUT_MS) || 11000;
+
+function isConfiguredKey(key: string | undefined): key is string {
+  return Boolean(key && key !== "DUMMY_KEY");
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: NodeJS.Timeout;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 export async function auditInvoiceWithGemini(
   fileBuffer: Buffer,
   mimeType: string,
   originalname: string = "invoice.pdf"
 ) {
   const benchmarkIndex = await getFormattedBenchmarkIndex();
+  const base64Data = fileBuffer.toString("base64");
 
   // 1. Try Primary: Gemini Vision API
-  if (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== "DUMMY_KEY") {
+  if (isConfiguredKey(process.env.GEMINI_API_KEY)) {
     try {
-      console.log("[ProcureGuard AI Engine] Initiating primary audit via Gemini Vision API...");
+      console.log(`[ProcureGuard AI Engine] Initiating primary audit via Gemini (${GEMINI_MODEL})...`);
       const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-      const model = "gemini-3.6-flash";
 
-      const response = await ai.models.generateContent({
-        model,
-        contents: [
-          {
-            role: "user",
-            parts: [
-              {
-                inlineData: {
-                  data: fileBuffer.toString("base64"),
-                  mimeType: mimeType,
-                },
-              },
-              {
-                text: getAuditPromptText(benchmarkIndex),
-              },
-            ],
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model: GEMINI_MODEL,
+          contents: [
+            {
+              role: "user",
+              parts: [
+                { inlineData: { data: base64Data, mimeType } },
+                { text: getAuditPromptText(benchmarkIndex) },
+              ],
+            },
+          ],
+          config: {
+            responseMimeType: "application/json",
+            responseSchema: getGeminiResponseSchema(),
           },
-        ],
-        config: {
-          responseMimeType: "application/json",
-          responseSchema: getGeminiResponseSchema(),
-        },
-      });
+        }),
+        GEMINI_TIMEOUT_MS,
+        "Gemini request"
+      );
 
       if (response.text) {
         const parsed = JSON.parse(response.text);
@@ -81,23 +97,29 @@ export async function auditInvoiceWithGemini(
           providerUsed: "GEMINI" as const,
         };
       }
+      console.warn("[ProcureGuard AI Engine] Gemini returned an empty response; falling back.");
     } catch (geminiError) {
-      console.error("[ProcureGuard AI Engine] Gemini API error:", geminiError);
-      throw new Error(`Gemini API audit failed: ${geminiError instanceof Error ? geminiError.message : String(geminiError)}`);
+      // Fall through to the secondary provider instead of failing the audit.
+      console.error("[ProcureGuard AI Engine] Gemini API error, falling back:", geminiError);
     }
   }
 
-  // 2. Try Secondary Fallback: OpenAI GPT-4o-mini Vision API (if configured)
-  if (process.env.OPENAI_API_KEY && process.env.OPENAI_API_KEY !== "DUMMY_KEY") {
+  // 2. Secondary Fallback: OpenAI vision model (if configured)
+  if (isConfiguredKey(process.env.OPENAI_API_KEY)) {
     try {
-      console.log("[ProcureGuard AI Engine] Triggering secondary fallback via OpenAI GPT-4o-mini...");
-      const base64Data = fileBuffer.toString("base64");
+      console.log(`[ProcureGuard AI Engine] Triggering secondary fallback via OpenAI (${OPENAI_MODEL})...`);
       const dataUrl = `data:${mimeType};base64,${base64Data}`;
+
+      // PDFs must be sent as a file part; image_url only accepts images.
+      const documentPart =
+        mimeType === "application/pdf"
+          ? { type: "file", file: { filename: originalname || "invoice.pdf", file_data: dataUrl } }
+          : { type: "image_url", image_url: { url: dataUrl } };
 
       const openAiResponse = await axios.post(
         "https://api.openai.com/v1/chat/completions",
         {
-          model: "gpt-4o-mini",
+          model: OPENAI_MODEL,
           response_format: { type: "json_object" },
           messages: [
             {
@@ -112,10 +134,7 @@ export async function auditInvoiceWithGemini(
                   type: "text",
                   text: `${getAuditPromptText(benchmarkIndex)}\n\nIMPORTANT: Respond with a JSON object containing keys: isInvoice, invoiceNumber, vendorName, totalAmountKes, overallRiskScore, riskLevel, summaryNotes, and items (array of item objects).`,
                 },
-                {
-                  type: "image_url",
-                  image_url: { url: dataUrl },
-                },
+                documentPart,
               ],
             },
           ],
@@ -126,7 +145,7 @@ export async function auditInvoiceWithGemini(
             Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
             "Content-Type": "application/json",
           },
-          timeout: 25000,
+          timeout: OPENAI_TIMEOUT_MS,
         }
       );
 
@@ -138,12 +157,16 @@ export async function auditInvoiceWithGemini(
           providerUsed: "OPENAI" as const,
         };
       }
-    } catch (openAiError) {
-      console.error("[ProcureGuard AI Engine] OpenAI API failover error:", openAiError);
+    } catch (openAiError: any) {
+      console.error(
+        "[ProcureGuard AI Engine] OpenAI API failover error:",
+        openAiError?.response?.data || openAiError?.message || openAiError
+      );
     }
   }
 
-  throw new Error("Gemini API key (GEMINI_API_KEY) is missing, dummy, or invalid. Please provide a valid Gemini API key (starting with AIzaSy...) in backend/.env");
+  // Detailed cause is in the logs above; callers return a generic message.
+  throw new Error("All AI providers failed or none are configured (set GEMINI_API_KEY and/or OPENAI_API_KEY).");
 }
 
 function getAuditPromptText(benchmarkIndex: string): string {

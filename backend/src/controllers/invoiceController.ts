@@ -3,8 +3,22 @@ import crypto from "crypto";
 import path from "path";
 import { prisma } from "../config/db";
 import { auditInvoiceWithGemini } from "../services/geminiService";
+import { releaseScanSlot } from "../middlewares/authMiddleware";
 
 export const uploadAndAuditInvoice = async (req: Request, res: Response) => {
+  const authenticatedUser = (req as any).user;
+  if (!authenticatedUser?.id) {
+    return res.status(401).json({
+      error: "UNAUTHORIZED",
+      message: "Please sign in to upload invoices.",
+    });
+  }
+  const userId: string = authenticatedUser.id;
+
+  // enforceDailyScanQuota has already reserved a slot for this request.
+  // Refund it on every path that doesn't produce a saved audit.
+  let slotConsumed = false;
+
   try {
     const file = (req as any).file;
     if (!file) {
@@ -13,7 +27,7 @@ export const uploadAndAuditInvoice = async (req: Request, res: Response) => {
 
     const { buffer, mimetype, originalname } = file;
 
-    // 1. Analyze document using Gemini or dynamic forensic parser
+    // 1. Analyze document with the AI providers (Gemini, then OpenAI fallback)
     const auditResult = await auditInvoiceWithGemini(buffer, mimetype, originalname);
 
     // Reject non-invoice uploads (e.g., photos of animals, scenery, random objects)
@@ -27,31 +41,25 @@ export const uploadAndAuditInvoice = async (req: Request, res: Response) => {
     const providerTag = auditResult.providerUsed
       ? `[Audited via ${auditResult.providerUsed.toUpperCase()} AI Engine] `
       : "";
-
-    const authenticatedUser = (req as any).user;
-    if (!authenticatedUser?.id) {
-      return res.status(401).json({
-        error: "UNAUTHORIZED",
-        message: "Please sign in to upload invoices.",
-      });
-    }
-    const userId = authenticatedUser.id;
+    const integrityTag = auditResult._integrityNote ? ` [Integrity check: ${auditResult._integrityNote}]` : "";
 
     // Store a hash-based filename — never the raw client-supplied name
     const ext = path.extname(originalname || "").toLowerCase().slice(0, 10);
     const storedName = `${crypto.randomUUID()}${ext}`;
 
-    // 3. Save Audit Results to Database via Prisma
+    // 2. Save Audit Results to Database via Prisma
     const invoice = await prisma.invoice.create({
       data: {
         userId,
-        invoiceNumber: auditResult.invoiceNumber || `INV-${Date.now()}`,        vendorName: auditResult.vendorName || "Unknown Supplier",
+        invoiceNumber: auditResult.invoiceNumber || `INV-${Date.now()}`,
+        vendorName: auditResult.vendorName || "Unknown Supplier",
         fileUrl: `/uploads/${storedName}`,
         totalAmountKes: Number(auditResult.totalAmountKes) || 0,
         overallRiskScore: Number(auditResult.overallRiskScore) || 0,
         riskLevel: auditResult.riskLevel || "MEDIUM",
-        summaryNotes: `${providerTag}${auditResult.summaryNotes || "No summary notes provided."}`,
-        status: auditResult.overallRiskScore > 30 ? "FLAGGED" : "CLEAN",
+        summaryNotes: `${providerTag}${auditResult.summaryNotes || "No summary notes provided."}${integrityTag}`,
+        // A suspicious flagged-item ratio forces manual review even if the score is low
+        status: auditResult.overallRiskScore > 30 || auditResult._integrityNote ? "FLAGGED" : "CLEAN",
         items: {
           create: (auditResult.items || []).map((item: any) => ({
             description: item.description || "Uncategorized Item",
@@ -70,22 +78,17 @@ export const uploadAndAuditInvoice = async (req: Request, res: Response) => {
       },
     });
 
-    // Increment user's dailyScanCount
-    const todayStr = new Date().toISOString().split("T")[0];
-    await prisma.user.update({
-      where: { id: userId },
-      data: {
-        dailyScanCount: { increment: 1 },
-        lastScanDate: todayStr,
-      },
-    });
-
+    slotConsumed = true;
     return res.status(201).json({ success: true, invoice });
   } catch (error) {
     console.error("Audit Processing Error:", error);
-    return res.status(500).json({
-      error: error instanceof Error ? error.message : "Failed to audit invoice document.",
+    return res.status(502).json({
+      error: "We couldn't analyse this invoice right now. Please try again in a few minutes.",
     });
+  } finally {
+    if (!slotConsumed) {
+      await releaseScanSlot(userId);
+    }
   }
 };
 

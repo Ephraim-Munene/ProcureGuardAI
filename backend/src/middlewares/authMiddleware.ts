@@ -89,6 +89,12 @@ export const requireAdmin = (
   next();
 };
 
+/**
+ * Atomically reserves one scan slot for today before the (paid) AI call runs.
+ * Apply only to the upload route. If the audit later fails or the document is
+ * rejected, the controller must call releaseScanSlot() to refund the slot.
+ * Fails closed: on a DB error the request is refused rather than let through.
+ */
 export const enforceDailyScanQuota = async (
   req: AuthenticatedRequest,
   res: Response,
@@ -101,36 +107,50 @@ export const enforceDailyScanQuota = async (
 
     const user = req.user;
     const todayStr = new Date().toISOString().split("T")[0]; // YYYY-MM-DD
-    const maxScans = PLAN_LIMITS[user.subscriptionPlan] || 3;
+    const maxScans = PLAN_LIMITS[user.subscriptionPlan] ?? PLAN_LIMITS.FREE;
 
-    // Reset daily count if date has changed
-    let currentScanCount = user.dailyScanCount;
-    if (user.lastScanDate !== todayStr) {
-      currentScanCount = 0;
-      await prisma.user.update({
-        where: { id: user.id },
-        data: {
-          dailyScanCount: 0,
-          lastScanDate: todayStr,
-        },
-      });
-      req.user.dailyScanCount = 0;
-      req.user.lastScanDate = todayStr;
-    }
+    // Roll the counter over to today (conditional, so concurrent requests can't
+    // reset a counter another request has already started incrementing).
+    await prisma.user.updateMany({
+      where: { id: user.id, NOT: { lastScanDate: todayStr } },
+      data: { dailyScanCount: 0, lastScanDate: todayStr },
+    });
 
-    if (currentScanCount >= maxScans) {
+    // Reserve a slot only if one is still free. A single conditional UPDATE is
+    // atomic in Postgres, so parallel uploads cannot exceed the limit.
+    const reserved = await prisma.user.updateMany({
+      where: { id: user.id, lastScanDate: todayStr, dailyScanCount: { lt: maxScans } },
+      data: { dailyScanCount: { increment: 1 } },
+    });
+
+    if (reserved.count === 0) {
       return res.status(403).json({
         error: "QUOTA_REACHED",
         message: `You've used all ${maxScans} scans included in your plan for today. Upgrade your plan to keep scanning.`,
         plan: user.subscriptionPlan,
         limit: maxScans,
-        used: currentScanCount,
+        used: maxScans,
       });
     }
 
     next();
   } catch (error) {
     console.error("Quota enforcement error:", error);
-    next();
+    return res.status(503).json({
+      error: "SERVICE_UNAVAILABLE",
+      message: "We couldn't check your scan allowance right now. Please try again shortly.",
+    });
+  }
+};
+
+/** Refunds a slot reserved by enforceDailyScanQuota (never drops below 0). */
+export const releaseScanSlot = async (userId: string) => {
+  try {
+    await prisma.user.updateMany({
+      where: { id: userId, dailyScanCount: { gt: 0 } },
+      data: { dailyScanCount: { decrement: 1 } },
+    });
+  } catch (error) {
+    console.error("Failed to release scan slot:", error);
   }
 };

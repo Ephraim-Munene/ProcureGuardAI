@@ -12,8 +12,9 @@ const router = Router();
 // STK Push request
 router.post("/stkpush", authenticateUser, initiatePayment);
 
-// Daraja Webhook Callback (unprotected as Safaricom posts directly)
-router.post("/callback", handleMpesaCallback);
+// Daraja Webhook Callback. Safaricom posts to MPESA_CALLBACK_URL/<MPESA_CALLBACK_SECRET>;
+// the controller verifies the token (required when NODE_ENV=production).
+router.post("/callback/:token?", handleMpesaCallback);
 
 // Polling status
 router.get("/status/:checkoutRequestId", authenticateUser, checkPaymentStatus);

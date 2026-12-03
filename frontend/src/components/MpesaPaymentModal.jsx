@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { initiateMpesaPayment, checkMpesaStatus } from '../api/client';
 import PaymentLoadingSkeleton from '../components/PaymentLoadingSkeleton';
@@ -10,6 +10,19 @@ const MpesaPaymentModal = ({ isOpen, onClose, plan, amount, onSuccess }) => {
   const [checkoutRequestId, setCheckoutRequestId] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [isPolling, setIsPolling] = useState(false);
+  // Timer handles live in a ref so the timeout and cleanup always see the
+  // current values (a closure over `step` would be stale).
+  const timersRef = useRef({ interval: null, timeout: null });
+
+  const stopPolling = () => {
+    clearInterval(timersRef.current.interval);
+    clearTimeout(timersRef.current.timeout);
+    timersRef.current = { interval: null, timeout: null };
+    setIsPolling(false);
+  };
+
+  // Stop polling if the modal unmounts mid-payment.
+  useEffect(() => stopPolling, []);
 
   const handlePhoneSubmit = async (e) => {
     e.preventDefault();
@@ -22,7 +35,6 @@ const MpesaPaymentModal = ({ isOpen, onClose, plan, amount, onSuccess }) => {
         plan,
       });
       setCheckoutRequestId(data.checkoutRequestId);
-      setIsPolling(true);
 
       // Start polling
       pollStatus(data.checkoutRequestId);
@@ -38,18 +50,19 @@ const MpesaPaymentModal = ({ isOpen, onClose, plan, amount, onSuccess }) => {
   };
 
   const pollStatus = (requestId) => {
-    const interval = setInterval(async () => {
+    stopPolling();
+    setIsPolling(true);
+
+    timersRef.current.interval = setInterval(async () => {
       try {
         const data = await checkMpesaStatus(requestId);
         if (data.status === 'SUCCESS') {
-          clearInterval(interval);
-          setIsPolling(false);
+          stopPolling();
           setStep('success');
           await loadUser();
           onSuccess && onSuccess();
         } else if (data.status === 'FAILED') {
-          clearInterval(interval);
-          setIsPolling(false);
+          stopPolling();
           setErrorMsg('Payment was not completed. Please try again.');
           setStep('error');
         }
@@ -59,17 +72,15 @@ const MpesaPaymentModal = ({ isOpen, onClose, plan, amount, onSuccess }) => {
     }, 3000);
 
     // Safety timeout after 60 seconds
-    setTimeout(() => {
-      clearInterval(interval);
-      setIsPolling(false);
-      if (step === 'processing') {
-        setErrorMsg('Request timed out. Please check your phone or try again.');
-        setStep('error');
-      }
+    timersRef.current.timeout = setTimeout(() => {
+      stopPolling();
+      setErrorMsg('Request timed out. Please check your phone or try again.');
+      setStep('error');
     }, 60000);
   };
 
   const resetModal = () => {
+    stopPolling();
     setStep('phone');
     setPhoneNumber('');
     setCheckoutRequestId('');

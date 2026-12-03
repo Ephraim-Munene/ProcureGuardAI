@@ -1,21 +1,3 @@
-export const DEPARTMENTS = [
-  'Finance',
-  'Health',
-  'Education',
-  'Infrastructure',
-  'Agriculture',
-  'Water & Sanitation',
-];
-
-export function deriveDepartment(value) {
-  const str = String(value || '');
-  let hash = 0;
-  for (let i = 0; i < str.length; i++) {
-    hash = (hash * 31 + str.charCodeAt(i)) % 997;
-  }
-  return DEPARTMENTS[hash % DEPARTMENTS.length];
-}
-
 export function severityOf(level) {
   switch ((level || '').toUpperCase()) {
     case 'CRITICAL':
