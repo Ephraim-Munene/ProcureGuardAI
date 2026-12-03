@@ -36,15 +36,23 @@ async function getFormattedBenchmarkIndex(): Promise<string> {
   }
 }
 
-// Model and time budgets are configurable. Vercel kills the function at 30s
+// Model and time budgets are configurable. Vercel kills the function at 60s
 // (vercel.json maxDuration), so both providers together must fit inside it.
 const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.6-flash";
 const OPENAI_MODEL = process.env.OPENAI_MODEL || "gpt-4o-mini";
-const GEMINI_TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS) || 16000;
-const OPENAI_TIMEOUT_MS = Number(process.env.OPENAI_TIMEOUT_MS) || 11000;
+const OPENAI_TIMEOUT_MS = Number(process.env.OPENAI_TIMEOUT_MS) || 18000;
 
 function isConfiguredKey(key: string | undefined): key is string {
   return Boolean(key && key !== "DUMMY_KEY");
+}
+
+/**
+ * Gemini gets most of the budget. It only has to leave room for OpenAI when an
+ * OpenAI key is actually configured; otherwise there is nothing to fall back to.
+ */
+function geminiTimeoutMs(): number {
+  if (Number(process.env.GEMINI_TIMEOUT_MS)) return Number(process.env.GEMINI_TIMEOUT_MS);
+  return isConfiguredKey(process.env.OPENAI_API_KEY) ? 35000 : 52000;
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
@@ -86,7 +94,7 @@ export async function auditInvoiceWithGemini(
             responseSchema: getGeminiResponseSchema(),
           },
         }),
-        GEMINI_TIMEOUT_MS,
+        geminiTimeoutMs(),
         "Gemini request"
       );
 
