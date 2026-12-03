@@ -39,6 +39,14 @@ async function getFormattedBenchmarkIndex(): Promise<string> {
 // Model and time budgets are configurable. Vercel kills the function at 60s
 // (vercel.json maxDuration), so both providers together must fit inside it.
 const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.6-flash";
+// Tried in order when the primary model is overloaded (503), rate-limited, or hangs.
+// Comma-separated; set GEMINI_FALLBACK_MODELS="" to disable.
+const GEMINI_FALLBACK_MODELS = (process.env.GEMINI_FALLBACK_MODELS ?? "gemini-3-flash-preview,gemini-3.5-flash-lite")
+  .split(",")
+  .map((m) => m.trim())
+  .filter((m) => m && m !== GEMINI_MODEL);
+// A model that hangs may use at most this much, so the next model still gets time.
+const GEMINI_PER_MODEL_CAP_MS = Number(process.env.GEMINI_PER_MODEL_CAP_MS) || 25000;
 const OPENAI_MODEL = process.env.OPENAI_MODEL || "gpt-4o-mini";
 const OPENAI_TIMEOUT_MS = Number(process.env.OPENAI_TIMEOUT_MS) || 18000;
 
@@ -71,44 +79,57 @@ export async function auditInvoiceWithGemini(
   const benchmarkIndex = await getFormattedBenchmarkIndex();
   const base64Data = fileBuffer.toString("base64");
 
-  // 1. Try Primary: Gemini Vision API
+  // 1. Try Primary: Gemini, walking the model list until one answers.
   if (isConfiguredKey(process.env.GEMINI_API_KEY)) {
-    try {
-      console.log(`[ProcureGuard AI Engine] Initiating primary audit via Gemini (${GEMINI_MODEL})...`);
-      const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+    const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+    const models = [GEMINI_MODEL, ...GEMINI_FALLBACK_MODELS];
+    const deadline = Date.now() + geminiTimeoutMs();
 
-      const response = await withTimeout(
-        ai.models.generateContent({
-          model: GEMINI_MODEL,
-          contents: [
-            {
-              role: "user",
-              parts: [
-                { inlineData: { data: base64Data, mimeType } },
-                { text: getAuditPromptText(benchmarkIndex) },
-              ],
-            },
-          ],
-          config: {
-            responseMimeType: "application/json",
-            responseSchema: getGeminiResponseSchema(),
-          },
-        }),
-        geminiTimeoutMs(),
-        "Gemini request"
-      );
-
-      if (response.text) {
-        const parsed = JSON.parse(response.text);
-        return {
-          ...clampAuditResult(parsed),
-          providerUsed: "GEMINI" as const,
-        };
+    for (let i = 0; i < models.length; i++) {
+      const model = models[i];
+      const remaining = deadline - Date.now();
+      if (remaining < 3000) {
+        console.warn("[ProcureGuard AI Engine] Gemini time budget exhausted; skipping remaining models.");
+        break;
       }
-      console.warn("[ProcureGuard AI Engine] Gemini returned an empty response; falling back.");
-    } catch (geminiError) {
-      // Fall through to the secondary provider instead of failing the audit.
-      console.error("[ProcureGuard AI Engine] Gemini API error, falling back:", geminiError);
+      const isLast = i === models.length - 1;
+      const attemptTimeout = isLast ? remaining : Math.min(remaining, GEMINI_PER_MODEL_CAP_MS);
+
+      try {
+        console.log(`[ProcureGuard AI Engine] Auditing via Gemini (${model}), timeout ${attemptTimeout}ms...`);
+        const response = await withTimeout(
+          ai.models.generateContent({
+            model,
+            contents: [
+              {
+                role: "user",
+                parts: [
+                  { inlineData: { data: base64Data, mimeType } },
+                  { text: getAuditPromptText(benchmarkIndex) },
+                ],
+              },
+            ],
+            config: {
+              responseMimeType: "application/json",
+              responseSchema: getGeminiResponseSchema(),
+            },
+          }),
+          attemptTimeout,
+          `Gemini request (${model})`
+        );
+
+        if (response.text) {
+          const parsed = JSON.parse(response.text);
+          return {
+            ...clampAuditResult(parsed),
+            providerUsed: "GEMINI" as const,
+          };
+        }
+        console.warn(`[ProcureGuard AI Engine] Gemini (${model}) returned an empty response; trying next.`);
+      } catch (geminiError) {
+        // Overloaded / rate-limited / timed out: move on to the next model.
+        console.error(`[ProcureGuard AI Engine] Gemini API error (${model}), trying next:`, geminiError);
+      }
     }
   }
 
